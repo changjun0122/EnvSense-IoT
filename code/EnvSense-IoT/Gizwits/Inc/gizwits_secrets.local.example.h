@@ -1,0 +1,3 @@
+#pragma once
+#define PRODUCT_KEY "YOUR_PRODUCT_KEY"
+#define PRODUCT_SECRET "YOUR_PRODUCT_SECRET"

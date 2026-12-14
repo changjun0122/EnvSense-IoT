@@ -47,3 +47,7 @@ ehthumbs.db
 *.uvoptx
 *.uvguix*
 *.scvd
+
+/code/EnvSense-IoT/Debug/
+/code/EnvSense-IoT/Release/
+/code/EnvSense-IoT/Gizwits/Inc/gizwits_secrets.local.h
