@@ -43,13 +43,13 @@ int8_t gizwitsEventProcess(eventInfo_t *info, uint8_t *gizdata, uint32_t len)
         case EVENT_heater:
             s_event_count++;
             currentDataPoint.valueheater = dataPointPtr->valueheater;
-            Actuator_SetHumidifier(currentDataPoint.valueheater ? 1 : 0);
+            App_SendCommand(currentDataPoint.valueheater ? CMD_HUMI_ON : CMD_HUMI_OFF);
             break;
 
         case EVENT_Motor:
             s_event_count++;
             currentDataPoint.valueMotor = dataPointPtr->valueMotor;
-            Actuator_SetMotor(currentDataPoint.valueMotor ? 1 : 0);
+            App_SendCommand(currentDataPoint.valueMotor ? CMD_MOTOR_ON : CMD_MOTOR_OFF);
             break;
 
         case WIFI_SOFTAP:

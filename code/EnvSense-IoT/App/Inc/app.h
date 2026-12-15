@@ -6,7 +6,8 @@
 extern volatile uint32_t g_ms;
 
 void App_Init(void);
-void App_Loop(void);
+void App_SendCommand(uint8_t cmd);
+void App_NotifyRxFromISR(void);
 
 uint8_t App_GetTemp(void);
 uint8_t App_GetHumi(void);

@@ -1,4 +1,5 @@
 #include "comm.h"
+#include "app.h"
 #include "usart.h"
 #include "board_config.h"
 #include <string.h>
@@ -215,6 +216,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     Comm_Push(&s_voice_rx, s_voice_rx.byte);
     HAL_UART_Receive_IT(huart, &s_voice_rx.byte, 1);
   }
+  App_NotifyRxFromISR();
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)

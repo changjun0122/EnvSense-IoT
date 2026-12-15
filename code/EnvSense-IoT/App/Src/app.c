@@ -1,4 +1,7 @@
 #include "app.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "queue.h"
 #include "main.h"
 #include "tim.h"
 #include "oled.h"
@@ -36,9 +39,17 @@ volatile uint32_t g_ms;
 
 static uint32_t s_last_sample;
 static uint32_t s_last_dht;
-static uint32_t s_last_display;
+static QueueHandle_t commands;
+static TaskHandle_t comm_task;
+static void SensorTask(void *arg);
+static void ControlTask(void *arg);
+static void CommTask(void *arg);
+static void DisplayTask(void *arg);
+
+/* Watch in the debugger. Units are 32-bit words, not bytes. */
+volatile UBaseType_t stack_free_words[4];
 static uint32_t s_last_giz;
-static uint8_t s_pairing_pending;
+static volatile uint8_t s_pairing_pending;
 
 static uint8_t s_voice_pending;
 static uint8_t s_voice_cmd;
@@ -205,13 +216,22 @@ static void App_DisplayNums(void)
   static int shown_f0 = DISPLAY_UNDRAWN;
   static int shown_f1 = DISPLAY_UNDRAWN;
 #endif
+  /* Copy one coherent sample before the slow OLED transfers. */
+  taskENTER_CRITICAL();
+  uint8_t temp = s_temp;
+  uint8_t humi = s_humi;
+  uint8_t valid = s_dht_valid;
   uint8_t adc_valid = ADC_Sensor_IsValid();
+  int light = ADC_Sensor_GetLight();
+  int smoke = ADC_Sensor_GetSmoke();
+  int current = ADC_Sensor_GetCurrentMa();
+  taskEXIT_CRITICAL();
 
-  App_DisplayValue(1, 5, 2, s_dht_valid && s_temp <= 99 ? s_temp : DISPLAY_INVALID, &shown_temp);
-  App_DisplayValue(1, 13, 3, s_dht_valid && s_humi <= 100 ? s_humi : DISPLAY_INVALID, &shown_humi);
-  App_DisplayValue(2, 7, 3, adc_valid ? ADC_Sensor_GetLight() : DISPLAY_INVALID, &shown_light);
-  App_DisplayValue(3, 7, 3, adc_valid ? ADC_Sensor_GetSmoke() : DISPLAY_INVALID, &shown_smoke);
-  App_DisplayValue(4, 6, 4, adc_valid ? ADC_Sensor_GetCurrentMa() : DISPLAY_INVALID, &shown_current);
+  App_DisplayValue(1, 5, 2, valid && temp <= 99 ? temp : DISPLAY_INVALID, &shown_temp);
+  App_DisplayValue(1, 13, 3, valid && humi <= 100 ? humi : DISPLAY_INVALID, &shown_humi);
+  App_DisplayValue(2, 7, 3, adc_valid ? light : DISPLAY_INVALID, &shown_light);
+  App_DisplayValue(3, 7, 3, adc_valid ? smoke : DISPLAY_INVALID, &shown_smoke);
+  App_DisplayValue(4, 6, 4, adc_valid ? current : DISPLAY_INVALID, &shown_current);
 #ifdef ENVSENSE_GIZWITS_DIAGNOSTICS
   /* 调试固件第 4 行末尾显示 ESP 串口接收字节数。 */
   App_DisplayValue(4, 13, 4, (int)(Comm_EspRxCount() % 10000), &shown_rx);
@@ -254,11 +274,29 @@ void App_Init(void)
   OLED_ShowChinese(4, 3, CN_LIU);
   OLED_ShowChar(4, 11, 'm');
   OLED_ShowChar(4, 12, 'A');
-  App_DisplayNums();
 
   gizwitsInit();
   userInit();
-  Comm_Init();
+  commands = xQueueCreate(8, sizeof(uint8_t));
+  configASSERT(commands != NULL);
+  if (xTaskCreate(SensorTask, "Sensor", 384, NULL, 4, NULL) != pdPASS)
+  {
+    Error_Handler();
+  }
+  if (xTaskCreate(ControlTask, "Control", 320, NULL, 3, NULL) != pdPASS)
+  {
+    Error_Handler();
+  }
+  if (xTaskCreate(CommTask, "Comm", 896, NULL, 2, &comm_task) != pdPASS)
+  {
+    Error_Handler();
+  }
+  if (xTaskCreate(DisplayTask, "Display", 384, NULL, 1, NULL) != pdPASS)
+  {
+    Error_Handler();
+  }
+  vTaskStartScheduler();
+  Error_Handler();
 }
 
 uint8_t App_GetTemp(void)
@@ -276,97 +314,175 @@ uint8_t App_DhtIsValid(void)
   return s_dht_valid;
 }
 
-void App_Loop(void)
+
+void vApplicationMallocFailedHook(void)
 {
-  uint32_t now = g_ms;
-  uint8_t cmd;
-  uint32_t arrival_ms;
-  int8_t esp_status;
+  Error_Handler();
+}
 
-  /* 10ms：ADC 滤波采样 + 按键扫描 */
-  if (now - s_last_sample >= 10)
+void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
+{
+  (void)task;
+  (void)name;
+  Error_Handler();
+}
+
+void App_NotifyRxFromISR(void)
+{
+  BaseType_t wake = pdFALSE;
+  vTaskNotifyGiveFromISR(comm_task, &wake);
+  portYIELD_FROM_ISR(wake);
+}
+
+void App_SendCommand(uint8_t cmd)
+{
+  BaseType_t sent = xQueueSend(commands, &cmd, portMAX_DELAY);
+  configASSERT(sent == pdPASS);
+}
+
+static void SensorTask(void *arg)
+{
+  (void)arg;
+  TickType_t tick = xTaskGetTickCount();
+  for (;;)
   {
-    s_last_sample = now;
-    ADC_Sensor_Sample();
-    App_UpdateAlarm(now);
-
-    if (Key_Motor_Scan())
+    uint32_t now = g_ms;
+    if (now - s_last_sample >= 10U)
     {
-      Actuator_SetMotor((uint8_t)!Actuator_GetMotor());
+      s_last_sample = now;
+      ADC_Sensor_Sample();
     }
-    App_HumidifierKey(now);
-  }
-
-  if (s_dht_busy)
-  {
-    DHT11_Data_t data;
-    DHT11_Status_t status = DHT11_Poll(now, &data);
-
-    if (status != DHT11_BUSY)
+    if (s_dht_busy)
     {
-      s_dht_busy = 0;
-      s_last_dht = g_ms;
-      s_dht_valid = (status == DHT11_OK);
-      if (s_dht_valid)
+      DHT11_Data_t data;
+      DHT11_Status_t status = DHT11_Poll(now, &data);
+
+      if (status != DHT11_BUSY)
       {
-        s_temp = data.temp_int;
-        s_humi = data.humi_int;
+        s_dht_busy = 0;
+        s_last_dht = g_ms;
+        s_dht_valid = (status == DHT11_OK);
+        if (s_dht_valid)
+        {
+          s_temp = data.temp_int;
+          s_humi = data.humi_int;
+        }
       }
     }
-  }
-  else if (now - s_last_dht >= 2100U)
-  {
-    DHT11_Start(now);
-    s_dht_busy = 1;
-  }
-
-  /* 用中断接收时间判断静默，避免主循环延迟改变字节间隔。 */
-  while (Comm_VoiceRead(&cmd, &arrival_ms))
-  {
-    s_voice_pending = (cmd >= CMD_MOTOR_ON && cmd <= CMD_HUMI_OFF &&
-                       (!s_voice_seen || arrival_ms - s_voice_arrive_ms >= 30U));
-    s_voice_cmd = cmd;
-    s_voice_arrive_ms = arrival_ms;
-    s_voice_seen = 1;
-  }
-
-  if (s_voice_pending && (HAL_GetTick() - s_voice_arrive_ms) >= 30U)
-  {
-    s_voice_pending = 0;
-    App_Command(s_voice_cmd);
-  }
-
-  while ((esp_status = Comm_EspRead(&cmd)) != 0)
-  {
-    if (esp_status < 0)
+    else if (now - s_last_dht >= 2100U)
     {
-      gizResetRx();
+      DHT11_Start(now);
+      s_dht_busy = 1;
     }
-    else if (gizPutData(&cmd, 1) != 1)
+    if (!s_dht_busy)
     {
-      userHandle();
-      gizwitsHandle(&currentDataPoint);
-      if (gizPutData(&cmd, 1) != 1)
+      stack_free_words[0] = uxTaskGetStackHighWaterMark(NULL);
+    }
+    vTaskDelayUntil(&tick, pdMS_TO_TICKS(s_dht_busy ? 1U : 10U));
+  }
+}
+
+static void ControlTask(void *arg)
+{
+  (void)arg;
+  TickType_t last = xTaskGetTickCount();
+  const TickType_t period = pdMS_TO_TICKS(10);
+  for (;;)
+  {
+    uint8_t cmd;
+    TickType_t elapsed = xTaskGetTickCount() - last;
+    if (elapsed >= period)
+    {
+      last = xTaskGetTickCount();
+      App_UpdateAlarm(g_ms);
+      if (Key_Motor_Scan())
+      {
+        Actuator_SetMotor((uint8_t)!Actuator_GetMotor());
+      }
+      App_HumidifierKey(g_ms);
+      stack_free_words[1] = uxTaskGetStackHighWaterMark(NULL);
+    }
+    else if (xQueueReceive(commands, &cmd, period - elapsed) == pdPASS)
+    {
+      App_Command(cmd);
+    }
+  }
+}
+
+static void CommTask(void *arg)
+{
+  (void)arg;
+  Comm_Init();
+  for (;;)
+  {
+    uint8_t cmd;
+    uint32_t arrival_ms;
+    int8_t esp_status;
+    uint32_t now = g_ms;
+    /* 用中断接收时间判断静默，避免主循环延迟改变字节间隔。 */
+    while (Comm_VoiceRead(&cmd, &arrival_ms))
+    {
+      s_voice_pending = (cmd >= CMD_MOTOR_ON && cmd <= CMD_HUMI_OFF &&
+                         (!s_voice_seen || arrival_ms - s_voice_arrive_ms >= 30U));
+      s_voice_cmd = cmd;
+      s_voice_arrive_ms = arrival_ms;
+      s_voice_seen = 1;
+    }
+
+    if (s_voice_pending && (HAL_GetTick() - s_voice_arrive_ms) >= 30U)
+    {
+      s_voice_pending = 0;
+      App_SendCommand(s_voice_cmd);
+    }
+
+    while ((esp_status = Comm_EspRead(&cmd)) != 0)
+    {
+      if (esp_status < 0)
       {
         gizResetRx();
       }
+      else if (gizPutData(&cmd, 1) != 1)
+      {
+        taskENTER_CRITICAL();
+        userHandle();
+        taskEXIT_CRITICAL();
+        gizwitsHandle(&currentDataPoint);
+        if (gizPutData(&cmd, 1) != 1)
+        {
+          gizResetRx();
+        }
+      }
     }
-  }
 
-  if (now - s_last_giz >= 10U)
-  {
-    s_last_giz = now;
-    if (s_pairing_pending && gizwitsSetMode(WIFI_SOFTAP_MODE) >= 0)
+    if (now - s_last_giz >= 10U)
     {
-      s_pairing_pending = 0;
+      s_last_giz = now;
+      stack_free_words[2] = uxTaskGetStackHighWaterMark(NULL);
+      if (s_pairing_pending && gizwitsSetMode(WIFI_SOFTAP_MODE) >= 0)
+      {
+        s_pairing_pending = 0;
+      }
+      taskENTER_CRITICAL();
+      userHandle();
+      taskEXIT_CRITICAL();
+      gizwitsHandle(&currentDataPoint);
     }
-    userHandle();
-    gizwitsHandle(&currentDataPoint);
+    uint32_t elapsed = g_ms - s_last_giz;
+    if (elapsed < 10U)
+    {
+      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10U - elapsed));
+    }
   }
+}
 
-  if (now - s_last_display >= 500U)
+static void DisplayTask(void *arg)
+{
+  (void)arg;
+  TickType_t tick = xTaskGetTickCount();
+  for (;;)
   {
-    s_last_display = now;
     App_DisplayNums();
+    stack_free_words[3] = uxTaskGetStackHighWaterMark(NULL);
+    vTaskDelayUntil(&tick, pdMS_TO_TICKS(500));
   }
 }

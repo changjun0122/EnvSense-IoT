@@ -103,7 +103,7 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    App_Loop();
+    Error_Handler();
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
