@@ -5,6 +5,7 @@ extern volatile uint32_t g_ms;
 
 static uint8_t motor_on;
 static uint8_t humi_on;
+static uint8_t buzzer_on;
 
 static uint8_t key_motor_candidate;
 static uint8_t key_motor_stable;
@@ -18,6 +19,7 @@ void Actuator_Init(void)
 {
   motor_on = 0;
   humi_on = 0;
+  Actuator_SetBuzzer(0);
 
   key_motor_candidate = (HAL_GPIO_ReadPin(KEY_MOTOR_PORT, KEY_MOTOR_PIN) == GPIO_PIN_RESET);
   key_motor_stable = key_motor_candidate;
@@ -44,8 +46,14 @@ void Actuator_SetHumidifier(uint8_t on)
 
 void Actuator_SetBuzzer(uint8_t on)
 {
+  buzzer_on = on ? 1 : 0;
   HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN,
-                    on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+                    buzzer_on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+uint8_t Actuator_GetBuzzer(void)
+{
+  return buzzer_on;
 }
 
 uint8_t Actuator_GetMotor(void)

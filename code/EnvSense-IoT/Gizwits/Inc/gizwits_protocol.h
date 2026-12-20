@@ -81,6 +81,7 @@ extern "C" {
 */
 #define heater_LEN                           1
 #define Motor_LEN                           1
+#define Buzzer_LEN                          1
 
 #define temp_RATIO                         1
 #define temp_ADDITION                      0
@@ -139,6 +140,7 @@ typedef enum
     TRANSPARENT_DATA,                                 ///< Transparency events
     EVENT_heater,
     EVENT_Motor,
+    EVENT_Buzzer,
     EVENT_TYPE_MAX                                    ///< Enumerate the number of members to calculate (user accidentally deleted)
 } EVENT_TYPE_T;
 
@@ -303,6 +305,7 @@ typedef struct {
     uint32_t valuehumi;
     bool valueheater;
     bool valueMotor;
+    bool valueBuzzer;
     uint32_t valueair_quality;
     uint32_t valuelight_intensity;
 } dataPoint_t;
@@ -311,11 +314,12 @@ typedef struct {
 typedef struct {
     uint8_t flagheater:1;    /* 云端标识 humier，bit 0 */
     uint8_t flagMotor:1;     /* 云端标识 Motor，bit 1 */
+    uint8_t flagBuzzer:1;    /* 云端标识 Buzzer，bit 2 */
     uint8_t flagtemp:1;
     uint8_t flaghumi:1;
     uint8_t flagair_quality:1;
     uint8_t flaglight_intensity:1;
-    uint8_t reserved:2;
+    uint8_t reserved:1;
 } dataPointFlags_t;
 
 /** Current status of WiFi module */

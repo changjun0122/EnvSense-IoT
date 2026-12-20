@@ -8,6 +8,8 @@
 #define CMD_MOTOR_OFF    0x02
 #define CMD_HUMI_ON      0x03
 #define CMD_HUMI_OFF     0x04
+#define CMD_BUZZER_ON    0x05
+#define CMD_BUZZER_OFF   0x06
 
 void Comm_Init(void);
 

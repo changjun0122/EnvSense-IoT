@@ -25,6 +25,11 @@
 #define DISPLAY_INVALID  (-1)
 #define DISPLAY_UNDRAWN  (-2)
 
+#define FAN_ON_C           28U
+#define FAN_OFF_C          25U
+#define HUMIDIFIER_ON_PCT  45U
+#define HUMIDIFIER_OFF_PCT 55U
+
 /* 模拟报警的阈值，烟雾单位与 OLED 一致。 */
 #define FIRE_TEMP_ON_C       40U
 #define FIRE_TEMP_OFF_C      38U
@@ -60,6 +65,10 @@ static uint8_t s_temp;
 static uint8_t s_humi;
 static uint8_t s_dht_valid;
 static uint8_t s_dht_busy;
+static uint8_t s_manual_buzzer;
+static uint8_t s_fan_manual_before_sample;
+static uint8_t s_humi_manual_before_sample;
+static void App_Command(uint8_t cmd);
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
@@ -67,6 +76,43 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
   {
     g_ms++;
   }
+}
+
+/* 只在自动需求变化时操作继电器，手动控制不会被相同读数覆盖。 */
+static void App_UpdateClimate(void)
+{
+  enum { UNKNOWN, OFF, ON };
+  static uint8_t fan_request = UNKNOWN;
+  static uint8_t humidifier_request = UNKNOWN;
+  uint8_t temp = s_temp;
+  uint8_t humi = s_humi;
+
+  if (!s_dht_valid || temp > 60U || humi > 100U)
+  {
+    return;
+  }
+  if (temp >= FAN_ON_C && fan_request != ON)
+  {
+    fan_request = ON;
+    if (!s_fan_manual_before_sample) Actuator_SetMotor(1);
+  }
+  else if (temp <= FAN_OFF_C && fan_request != OFF)
+  {
+    fan_request = OFF;
+    if (!s_fan_manual_before_sample) Actuator_SetMotor(0);
+  }
+  if (humi <= HUMIDIFIER_ON_PCT && humidifier_request != ON)
+  {
+    humidifier_request = ON;
+    if (!s_humi_manual_before_sample) Actuator_SetHumidifier(1);
+  }
+  else if (humi >= HUMIDIFIER_OFF_PCT && humidifier_request != OFF)
+  {
+    humidifier_request = OFF;
+    if (!s_humi_manual_before_sample) Actuator_SetHumidifier(0);
+  }
+  s_fan_manual_before_sample = 0;
+  s_humi_manual_before_sample = 0;
 }
 
 static void App_UpdateAlarm(uint32_t now)
@@ -96,7 +142,7 @@ static void App_UpdateAlarm(uint32_t now)
         (smoke_valid && smoke <= FIRE_SMOKE_OFF_PCT))
     {
       active = 0;
-      Actuator_SetBuzzer(0);
+      Actuator_SetBuzzer(s_manual_buzzer);
     }
     return;
   }
@@ -115,6 +161,7 @@ static void App_UpdateAlarm(uint32_t now)
   else if (now - high_since >= FIRE_CONFIRM_MS)
   {
     confirming = 0;
+    /* 仅在进入报警时开启蜂鸣器，手动静音后本次报警不再重复开启。 */
     active = 1;
     Actuator_SetBuzzer(1);
   }
@@ -131,7 +178,7 @@ static void App_HumidifierKey(uint32_t now)
   {
     if (pressed && !long_press)
     {
-      Actuator_SetHumidifier((uint8_t)!Actuator_GetHumidifier());
+      App_Command(Actuator_GetHumidifier() ? CMD_HUMI_OFF : CMD_HUMI_ON);
     }
     released_once = 1;
     pressed = 0;
@@ -157,16 +204,19 @@ static void App_Command(uint8_t cmd)
   switch (cmd)
   {
     case CMD_MOTOR_ON:
-      Actuator_SetMotor(1);
-      break;
     case CMD_MOTOR_OFF:
-      Actuator_SetMotor(0);
+      s_fan_manual_before_sample = !s_dht_valid;
+      Actuator_SetMotor(cmd == CMD_MOTOR_ON);
       break;
     case CMD_HUMI_ON:
-      Actuator_SetHumidifier(1);
-      break;
     case CMD_HUMI_OFF:
-      Actuator_SetHumidifier(0);
+      s_humi_manual_before_sample = !s_dht_valid;
+      Actuator_SetHumidifier(cmd == CMD_HUMI_ON);
+      break;
+    case CMD_BUZZER_ON:
+    case CMD_BUZZER_OFF:
+      s_manual_buzzer = (cmd == CMD_BUZZER_ON);
+      Actuator_SetBuzzer(s_manual_buzzer);
       break;
     default:
       break;
@@ -395,9 +445,10 @@ static void ControlTask(void *arg)
     {
       last = xTaskGetTickCount();
       App_UpdateAlarm(g_ms);
+      App_UpdateClimate();
       if (Key_Motor_Scan())
       {
-        Actuator_SetMotor((uint8_t)!Actuator_GetMotor());
+        App_Command(Actuator_GetMotor() ? CMD_MOTOR_OFF : CMD_MOTOR_ON);
       }
       App_HumidifierKey(g_ms);
       stack_free_words[1] = uxTaskGetStackHighWaterMark(NULL);
@@ -422,7 +473,7 @@ static void CommTask(void *arg)
     /* 用中断接收时间判断静默，避免主循环延迟改变字节间隔。 */
     while (Comm_VoiceRead(&cmd, &arrival_ms))
     {
-      s_voice_pending = (cmd >= CMD_MOTOR_ON && cmd <= CMD_HUMI_OFF &&
+      s_voice_pending = (cmd >= CMD_MOTOR_ON && cmd <= CMD_BUZZER_OFF &&
                          (!s_voice_seen || arrival_ms - s_voice_arrive_ms >= 30U));
       s_voice_cmd = cmd;
       s_voice_arrive_ms = arrival_ms;

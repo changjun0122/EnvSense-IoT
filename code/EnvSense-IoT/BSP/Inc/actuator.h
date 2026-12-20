@@ -11,6 +11,7 @@ void Actuator_SetBuzzer(uint8_t on);
 
 uint8_t Actuator_GetMotor(void);
 uint8_t Actuator_GetHumidifier(void);
+uint8_t Actuator_GetBuzzer(void);
 
 uint8_t Key_Motor_Scan(void);
 uint8_t Key_Humidifier_IsPressed(void);

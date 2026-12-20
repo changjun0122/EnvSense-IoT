@@ -52,6 +52,12 @@ int8_t gizwitsEventProcess(eventInfo_t *info, uint8_t *gizdata, uint32_t len)
             App_SendCommand(currentDataPoint.valueMotor ? CMD_MOTOR_ON : CMD_MOTOR_OFF);
             break;
 
+        case EVENT_Buzzer:
+            s_event_count++;
+            currentDataPoint.valueBuzzer = dataPointPtr->valueBuzzer;
+            App_SendCommand(currentDataPoint.valueBuzzer ? CMD_BUZZER_ON : CMD_BUZZER_OFF);
+            break;
+
         case WIFI_SOFTAP:
         case WIFI_AIRLINK:
         case WIFI_STATION:
@@ -96,6 +102,7 @@ void userHandle(void)
     }
     currentDataPoint.valueheater = Actuator_GetHumidifier() ? 1 : 0;
     currentDataPoint.valueMotor = Actuator_GetMotor() ? 1 : 0;
+    currentDataPoint.valueBuzzer = Actuator_GetBuzzer() ? 1 : 0;
     if (ADC_Sensor_IsValid())
     {
         currentDataPoint.valueair_quality = ADC_Sensor_GetAir();

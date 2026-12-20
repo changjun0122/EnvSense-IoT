@@ -135,6 +135,10 @@ uint32_t ICACHE_FLASH_ATTR calculateDynamicBitPartLen(dataPointFlags_t *aFlag)
     {
         bitFieldBitLen += Motor_LEN;
     }
+    if(aFlag->flagBuzzer)
+    {
+        bitFieldBitLen += Buzzer_LEN;
+    }
 
     if(0 == bitFieldBitLen)
     {
@@ -202,6 +206,13 @@ static int8_t ICACHE_FLASH_ATTR gizDataPoint2Event(uint8_t *issuedData, uint32_t
         bitFieldOffset += Motor_LEN;
     }
 
+    if(flags.flagBuzzer)
+    {
+        info->event[info->num++] = EVENT_Buzzer;
+        dataPoints->valueBuzzer = gizVarlenDecompressionValue(bitFieldOffset, Buzzer_LEN,
+            &issuedData[DATAPOINT_FLAG_LEN], bitFieldByteLen);
+    }
+
 
     return 0;
 }
@@ -247,6 +258,12 @@ static int8_t ICACHE_FLASH_ATTR gizDataPoints2ReportData(dataPoint_t *dataPoints
     {
         gizVarlenCompressValue(bitFieldOffset,Motor_LEN,(uint8_t *)&allDatapointByteBuf[byteFieldOffset],dataPoints->valueMotor);
         bitFieldOffset += Motor_LEN;
+    }
+
+    if(gizwitsProtocol.waitReportDatapointFlag.flagBuzzer)
+    {
+        gizVarlenCompressValue(bitFieldOffset, Buzzer_LEN, &allDatapointByteBuf[byteFieldOffset], dataPoints->valueBuzzer);
+        bitFieldOffset += Buzzer_LEN;
     }
 
     /* The bit segment is assembled and the offset of the value segment is calculated */
@@ -522,6 +539,7 @@ static void gizDevReportPolicy(dataPoint_t *currentData)
 
     flags.flagheater = full || last->valueheater != currentData->valueheater;
     flags.flagMotor = full || last->valueMotor != currentData->valueMotor;
+    flags.flagBuzzer = full || last->valueBuzzer != currentData->valueBuzzer;
     if(full || now - lastSensorReport >= REPORT_TIME_MAX)
     {
         flags.flagtemp = full || !reported.flagtemp || last->valuetemp != currentData->valuetemp;
@@ -531,7 +549,7 @@ static void gizDevReportPolicy(dataPoint_t *currentData)
     }
     userFilterValidDataPoints(&flags);
 
-    if(!(flags.flagheater || flags.flagMotor || flags.flagtemp || flags.flaghumi ||
+    if(!(flags.flagheater || flags.flagMotor || flags.flagBuzzer || flags.flagtemp || flags.flaghumi ||
          flags.flagair_quality || flags.flaglight_intensity))
     {
         return;
@@ -551,6 +569,10 @@ static void gizDevReportPolicy(dataPoint_t *currentData)
     if(flags.flagMotor)
     {
         last->valueMotor = currentData->valueMotor;
+    }
+    if(flags.flagBuzzer)
+    {
+        last->valueBuzzer = currentData->valueBuzzer;
     }
     if(flags.flagtemp)
     {
